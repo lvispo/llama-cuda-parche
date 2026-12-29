@@ -32,4 +32,4 @@ jobs:
         run: |
           cd build/bin/Release
           sha256sum ggml-cuda.dll | tee ggml-cuda.sha256
-          gh release create b13633-parche ggml-cuda.dll ggml-cuda.sha256 --repo "$GITHUB_REPOSITORY" --title "ggml-cuda b13633 con parche" --notes "llama.cpp b13633 + parche.diff (issue ggml-org/llama.cpp 36037). Solo RTX 40, CUDA 13.5."
+          gh release create b13633-parche2 ggml-cuda.dll ggml-cuda.sha256 --repo "$GITHUB_REPOSITORY" --title "ggml-cuda b13633 con parche 2" --notes "llama.cpp b13633 + parche.diff: en RTX 40 los lotes pequenos no usan la variante MMA de flash attention (issue ggml-org/llama.cpp 36037). Solo RTX 40, CUDA 13.5."

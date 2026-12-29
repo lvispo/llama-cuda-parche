@@ -1,0 +1,35 @@
+name: compilar
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  cuda:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          repository: ggml-org/llama.cpp
+          ref: b13633
+      - uses: actions/checkout@v6
+        with:
+          path: parche
+      - run: git apply --verbose parche/parche.diff
+      - uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '13.5'
+          cuda_arch: x64
+      - run: choco install ninja -y
+      - shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU=OFF -DGGML_CUDA=ON -DLLAMA_BUILD_BORINGSSL=ON -DCMAKE_CUDA_ARCHITECTURES=89-real || exit /b 1
+          cmake --build build --config Release -j 3 --target ggml-cuda || exit /b 1
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build/bin/Release
+          sha256sum ggml-cuda.dll | tee ggml-cuda.sha256
+          gh release create b13633-parche ggml-cuda.dll ggml-cuda.sha256 --repo "$GITHUB_REPOSITORY" --title "ggml-cuda b13633 con parche" --notes "llama.cpp b13633 + parche.diff (issue ggml-org/llama.cpp 36037). Solo RTX 40, CUDA 13.5."

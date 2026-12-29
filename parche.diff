@@ -1,86 +1,109 @@
---- a/ggml/src/ggml-cuda/mma.cuh
-+++ b/ggml/src/ggml-cuda/mma.cuh
-@@ -814,9 +814,9 @@
- #ifdef TURING_MMA_AVAILABLE
-         int * xi = (int *) t.x;
-         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + ((threadIdx.x / t.I) * (t.J / 2)) % t.J;
--        asm volatile("ldmatrix.sync.aligned.m8n8.x2.b16 {%0, %1}, [%2];"
-+        asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
-             : "=r"(xi[0]), "=r"(xi[1])
--            : "l"(xs));
-+            : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs))));
- #else
-         GGML_UNUSED_VARS(t, xs0, stride);
-         NO_DEVICE_CODE;
-@@ -829,9 +829,9 @@
- #ifdef TURING_MMA_AVAILABLE
-         int * xi = (int *) t.x;
-         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride;
--        asm volatile("ldmatrix.sync.aligned.m8n8.x2.b16 {%0, %1}, [%2];"
-+        asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
-             : "=r"(xi[0]), "=r"(xi[1])
--            : "l"(xs));
-+            : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs))));
- #elif defined(AMD_WMMA_AVAILABLE)
- #ifdef RDNA3
-         static_assert(dl == DATA_LAYOUT_I_MAJOR_MIRRORED, "bad data layout");
-@@ -858,9 +858,9 @@
- #if defined(TURING_MMA_AVAILABLE)
-         int * xi = (int * ) t.x;
-         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + (threadIdx.x / t.I) * (t.J / 2);
--        asm volatile("ldmatrix.sync.aligned.m8n8.x4.b16 {%0, %1, %2, %3}, [%4];"
-+        asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
-             : "=r"(xi[0]), "=r"(xi[1]), "=r"(xi[2]), "=r"(xi[3])
--            : "l"(xs));
-+            : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs))));
- #elif defined(VOLTA_MMA_AVAILABLE)
-         ggml_cuda_memcpy_1<4*sizeof(T)>(t.x + 0, xs0 + t.get_i(0)*stride + 0);
-         ggml_cuda_memcpy_1<4*sizeof(T)>(t.x + 4, xs0 + t.get_i(4)*stride + 4);
-@@ -920,9 +920,9 @@
-         static_assert(dl == DATA_LAYOUT_I_MAJOR, "bad data layout");
-         int * xi = (int *) t.x;
-         const int * xs = (const int *) xs0 + (threadIdx.x % t.I) * stride + (threadIdx.x / t.I) * (t.J / 2);
--        asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.b16 {%0, %1, %2, %3}, [%4];"
-+        asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];"
-             : "=r"(xi[0]), "=r"(xi[2]), "=r"(xi[1]), "=r"(xi[3])
--            : "l"(xs));
-+            : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs))));
- #elif defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-         static_assert(dl == DATA_LAYOUT_I_MAJOR || dl == DATA_LAYOUT_I_MAJOR_MIRRORED, "bad data layout");
-         if constexpr (I == 32) {
-@@ -960,13 +960,13 @@
-         offset_ij = swizzle<stride, T>(offset_ij, i);
-         int * xi = (int *) t.x;
-         if constexpr (I == 16) {
--            asm volatile("ldmatrix.sync.aligned.m8n8.x4.b16 {%0, %1, %2, %3}, [%4];"
-+            asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
-                 : "=r"(xi[0]), "=r"(xi[1]), "=r"(xi[2]), "=r"(xi[3])
--                : "l"(xs0 + offset_ij));
-+                : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs0 + offset_ij))));
-         } else {
--            asm volatile("ldmatrix.sync.aligned.m8n8.x2.b16 {%0, %1}, [%2];"
-+            asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
-                 : "=r"(xi[0]), "=r"(xi[1])
--                : "l"(xs0 + offset_ij));
-+                : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs0 + offset_ij))));
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 2460f38..e30ea0e 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -877,6 +877,8 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
+ }
+ 
+ // Best FlashAttention kernel for a specific GPU:
++extern int ggml_cuda_last_fattn_kernel; // for the report in ggml_cuda_error
++
+ enum best_fattn_kernel {
+     BEST_FATTN_KERNEL_NONE    =   0,
+     BEST_FATTN_KERNEL_TILE    = 200,
+@@ -902,6 +904,11 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
+     }
+ }
+ 
++static int ggml_cuda_fattn_env_int(const char * name, const int def) {
++    const char * env = getenv(name);
++    return env ? atoi(env) : def;
++}
++
+ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+ #ifndef FLASH_ATTN_AVAILABLE
+     GGML_UNUSED(device); GGML_UNUSED(dst);
+@@ -1100,6 +1107,18 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+                 return BEST_FATTN_KERNEL_VEC;
+             }
          }
- #elif defined(VOLTA_MMA_AVAILABLE)
- #pragma unroll
-@@ -1028,13 +1028,13 @@
-         offset_ij = swizzle<stride, T>(offset_ij, i);
-         int * xi = (int *) t.x;
-         if constexpr (I == 16) {
--            asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.b16 {%0, %1, %2, %3}, [%4];"
-+            asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];"
-                 : "=r"(xi[0]), "=r"(xi[2]), "=r"(xi[1]), "=r"(xi[3])
--                : "l"(xs0 + offset_ij));
-+                : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs0 + offset_ij))));
-         } else {
--            asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.b16 {%0, %1}, [%2];"
-+            asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0, %1}, [%2];"
-                 : "=r"(xi[0]), "=r"(xi[1])
--                : "l"(xs0 + offset_ij));
-+                : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(xs0 + offset_ij))));
-         }
- #elif defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-         static_assert(dl == DATA_LAYOUT_I_MAJOR || dl == DATA_LAYOUT_I_MAJOR_MIRRORED, "bad data layout");
++        // The MMA kernel intermittently faults on Ada (issue 36037). Small batches, as in speculative decoding, are sent
++        // to the vec or tile kernels. The limits are numbers of Q columns, 0 in both restores the default choice.
++        static const int vec_max  = ggml_cuda_fattn_env_int("GGML_CUDA_FA_VEC_MAX",   0);
++        static const int tile_max = ggml_cuda_fattn_env_int("GGML_CUDA_FA_TILE_MAX", 32);
++        if (cc == GGML_CUDA_CC_ADA_LOVELACE && Q->ne[0] <= 256 && Q->ne[0] != 192) {
++            if (can_use_vector_kernel && Q->ne[1] <= vec_max && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type)) {
++                return BEST_FATTN_KERNEL_VEC;
++            }
++            if (Q->ne[1] <= tile_max) {
++                return BEST_FATTN_KERNEL_TILE;
++            }
++        }
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+ 
+@@ -1223,7 +1242,9 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
+-    switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
++    const best_fattn_kernel best_kernel = ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst);
++    ggml_cuda_last_fattn_kernel = (int) best_kernel;
++    switch (best_kernel) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");
+         case BEST_FATTN_KERNEL_TILE:
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index c976a9d..3a4e916 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -103,6 +103,27 @@ static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
+ #define GGML_LOG_WARN_ONCE(str) \
+     { static std::once_flag warn_flag; std::call_once(warn_flag, []() { GGML_LOG_WARN(str); }); }
+ 
++// The operation launched last, reported on errors. With CUDA_LAUNCH_BLOCKING=1 it is the one that failed.
++int ggml_cuda_last_fattn_kernel = 0;
++static struct {
++    char      name[GGML_MAX_NAME];
++    ggml_op   op;
++    int64_t   ne[4][GGML_MAX_DIMS];
++    ggml_type type[4];
++} ggml_cuda_last_op = {};
++
++static void ggml_cuda_set_last_op(const ggml_tensor * dst) {
++    memcpy(ggml_cuda_last_op.name, dst->name, sizeof(ggml_cuda_last_op.name));
++    ggml_cuda_last_op.op = dst->op;
++    for (int i = 0; i < 4; ++i) {
++        const ggml_tensor * t = i == 0 ? dst : dst->src[i - 1];
++        for (int j = 0; j < GGML_MAX_DIMS; ++j) {
++            ggml_cuda_last_op.ne[i][j] = t ? t->ne[j] : 0;
++        }
++        ggml_cuda_last_op.type[i] = t ? t->type : GGML_TYPE_F32;
++    }
++}
++
+ [[noreturn]]
+ void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
+     int id = -1; // in case cudaGetDevice fails
+@@ -111,6 +132,13 @@ void ggml_cuda_error(const char * stmt, const char * func, const char * file, in
+     GGML_LOG_ERROR(GGML_CUDA_NAME " error: %s\n", msg);
+     GGML_LOG_ERROR("  current device: %d, in function %s at %s:%d\n", id, func, file, line);
+     GGML_LOG_ERROR("  %s\n", stmt);
++    GGML_LOG_ERROR("  last op: %s '%s', last attention kernel: %d (100 vec, 200 tile, 400 mma)\n",
++        ggml_op_name(ggml_cuda_last_op.op), ggml_cuda_last_op.name, ggml_cuda_last_fattn_kernel);
++    for (int i = 0; i < 4; ++i) {
++        const int64_t * ne = ggml_cuda_last_op.ne[i];
++        GGML_LOG_ERROR("    %s: %s [%lld, %lld, %lld, %lld]\n", i == 0 ? "dst" : "src", ggml_type_name(ggml_cuda_last_op.type[i]),
++            (long long) ne[0], (long long) ne[1], (long long) ne[2], (long long) ne[3]);
++    }
+     // abort with GGML_ABORT to get a stack trace
+     GGML_ABORT(GGML_CUDA_NAME " error");
+ }
+@@ -2847,6 +2875,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+ 
+                 ggml_cuda_internal_async_join(*cuda_ctx, node);
+ 
++                ggml_cuda_set_last_op(node);
+                 int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 // only the first node of a fused group can join
